@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wetter-Agent – Multi-Modell-Vorhersage</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="viz-root">
+  <header>
+    <h1>Wetter-Agent</h1>
+    <p class="sub">Konsolidierte Vorhersage aus rund 14 Wettermodellen und 4 Ensembles, mit Streuung über die Modelle.</p>
+  </header>
+
+  <form id="form" class="controls" autocomplete="off">
+    <label class="field grow">
+      <span>Ort</span>
+      <input id="ort" name="ort" type="text" placeholder="z. B. Zürich, Paris, FR oder 47.37,8.54" required>
+    </label>
+    <label class="field">
+      <span>Tage</span>
+      <select id="tage" name="tage">
+        <option>3</option><option>5</option><option selected>7</option>
+        <option>10</option><option>14</option><option>16</option>
+      </select>
+    </label>
+    <button type="submit" id="go">Vorhersage holen</button>
+  </form>
+
+  <p id="status" class="status" role="status" aria-live="polite"></p>
+  <div id="alternatives" class="alternatives"></div>
+
+  <section id="result" hidden>
+    <div class="card">
+      <h2 id="title"></h2>
+      <p id="sources" class="meta"></p>
+      <div class="table-wrap">
+        <table id="summary">
+          <thead><tr>
+            <th>Tag</th><th>Wetter</th><th class="num">Tmax °C</th><th class="num">Tmin °C</th>
+            <th class="num">Regen mm</th><th class="num">P(≥1 mm)</th><th class="num">Böen km/h</th><th>Konfidenz</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="meta">Wert = Konsens (Median der Modelle). Klammer = Ensemble P10–P90: 80 % der Ensemble-Läufe liegen in diesem Bereich.</p>
+      <ul id="notes" class="notes"></ul>
+    </div>
+
+    <div class="card">
+      <h3>Temperatur</h3>
+      <div class="legend" aria-hidden="true">
+        <span><i class="key line tmax"></i>Tmax Konsens</span>
+        <span><i class="key band tmax"></i>Tmax P10–P90</span>
+        <span><i class="key line tmin"></i>Tmin Konsens</span>
+        <span><i class="key band tmin"></i>Tmin P10–P90</span>
+        <span><i class="key dot"></i>einzelne Modelle</span>
+      </div>
+      <div class="chart" id="chart-temp"></div>
+    </div>
+
+    <div class="card">
+      <h3>Niederschlag</h3>
+      <p class="meta">Balken = Konsens, Strich = Ensemble P10–P90, Zahl darüber = Wahrscheinlichkeit für ≥ 1 mm.</p>
+      <div class="chart" id="chart-precip"></div>
+    </div>
+
+    <details class="card">
+      <summary>Werte jedes einzelnen Modells</summary>
+      <div id="detail"></div>
+    </details>
+  </section>
+
+  <div id="tooltip" class="tooltip" hidden></div>
+
+  <footer>
+    Daten: <a href="https://open-meteo.com/">Open-Meteo</a> (ECMWF, NOAA, DWD, MeteoSchweiz, Météo-France, UK Met Office, JMA, GEM, CMA, BOM, KNMI, DMI, MET Nordic; CC BY 4.0)
+    und <a href="https://api.met.no/">MET Norway</a> (CC BY 4.0).
+    Alle Abfragen laufen direkt aus deinem Browser.
+  </footer>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,144 @@
+"""Offline-Tests mit synthetischen API-Antworten (gleiche Struktur wie die echten APIs)."""
+from __future__ import annotations
+
+import random
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from weather_agent import render, service
+from weather_agent.consolidate import percentile
+from weather_agent.sources import ensemble, metno, openmeteo
+
+DATES = [f"2026-12-{d:02d}" for d in range(21, 26)]
+
+
+def fake_forecast(params):
+    models = params["models"]
+    daily = {"time": DATES}
+    for i, m in enumerate(models):
+        offset = 8.0 if m == "jma_seamless" else i * 0.3     # JMA als Ausreisser
+        daily[f"temperature_2m_max_{m}"] = [5 + offset + k for k in range(len(DATES))]
+        daily[f"temperature_2m_min_{m}"] = [-1 + offset / 2 for _ in DATES]
+        daily[f"precipitation_sum_{m}"] = [0.0, 2.0 + i, 0.0, 10.0, 0.2]
+        daily[f"wind_speed_10m_max_{m}"] = [10 + i] * len(DATES)
+        daily[f"wind_gusts_10m_max_{m}"] = [25 + i] * len(DATES)
+        daily[f"cloud_cover_mean_{m}"] = [50] * len(DATES)
+        daily[f"weather_code_{m}"] = [1, 63, 2, 65, 3]
+    # ein Modell ohne Daten (ausserhalb seines Gebiets)
+    for k in list(daily):
+        if k.endswith("_knmi_seamless"):
+            daily[k] = [None] * len(DATES)
+    return {"timezone": "Europe/Zurich", "daily": daily}
+
+
+def fake_ensemble(params):
+    rnd = random.Random(1)
+    start = datetime(2026, 12, 21)
+    times = [(start + timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M") for h in range(24 * len(DATES))]
+    hourly = {"time": times}
+    for m, n in (("ecmwf_ifs025", 50), ("gfs025", 30)):
+        for member in range(n + 1):
+            suf = (f"_member{member:02d}" if member else "") + f"_{m}"
+            hourly["temperature_2m" + suf] = [3 + 4 * ((h % 24) / 24) + rnd.gauss(0, 1) for h in range(len(times))]
+            hourly["precipitation" + suf] = [max(0.0, rnd.gauss(0, 0.3)) for _ in times]
+            hourly["wind_speed_10m" + suf] = [12.0] * len(times)
+            hourly["wind_gusts_10m" + suf] = [30.0] * len(times)
+            hourly["cloud_cover" + suf] = [60.0] * len(times)
+    return {"timezone": "Europe/Zurich", "hourly": hourly}
+
+
+def fake_metno():
+    start = datetime(2026, 12, 20, 23, tzinfo=timezone.utc)
+    ts = []
+    for h in range(0, 60):
+        t = start + timedelta(hours=h)
+        ts.append({"time": t.strftime("%Y-%m-%dT%H:%M:%SZ"), "data": {
+            "instant": {"details": {"air_temperature": 4.0 + (h % 24) / 6, "wind_speed": 3.0, "cloud_area_fraction": 80}},
+            "next_1_hours": {"summary": {"symbol_code": "lightrain"}, "details": {"precipitation_amount": 0.1}},
+            "next_6_hours": {"summary": {"symbol_code": "rain"}, "details": {"precipitation_amount": 0.6}}}})
+    for h in range(60, 120, 6):
+        t = start + timedelta(hours=h)
+        ts.append({"time": t.strftime("%Y-%m-%dT%H:%M:%SZ"), "data": {
+            "instant": {"details": {"air_temperature": 5.0, "wind_speed": 4.0}},
+            "next_6_hours": {"summary": {"symbol_code": "cloudy"}, "details": {"precipitation_amount": 1.2}}}})
+    return {"properties": {"timeseries": ts}}
+
+
+@pytest.fixture
+def fake_apis(monkeypatch):
+    def get_json(url, params=None, **kw):
+        if "geocoding" in url:
+            return {"results": [{"name": "Zürich", "latitude": 47.37, "longitude": 8.54,
+                                 "timezone": "Europe/Zurich", "country": "Schweiz", "admin1": "Zürich"}]}
+        if "ensemble" in url:
+            return fake_ensemble(params)
+        if "api.open-meteo.com" in url:
+            return fake_forecast(params)
+        if "met.no" in url:
+            return fake_metno()
+        raise AssertionError(url)
+
+    for mod in ("weather_agent.geocode", "weather_agent.sources.openmeteo",
+                "weather_agent.sources.ensemble", "weather_agent.sources.metno"):
+        monkeypatch.setattr(f"{mod}.get_json", get_json)
+
+
+def test_percentile():
+    assert percentile([1, 2, 3, 4, 5], 50) == 3
+    assert percentile([0, 10], 10) == pytest.approx(1)
+
+
+def test_full_pipeline(fake_apis):
+    rep = service.forecast("Zürich", days=5)
+    assert rep.location.name == "Zürich"
+    assert len(rep.days) == 5
+    status = {s.model: s.ok for s in rep.sources}
+    assert status["ecmwf_ifs025"] and status["metno_locationforecast"] and status["gfs025"]
+    assert status["knmi_seamless"] is False          # sauber als "keine Daten" markiert
+
+    d0 = rep.days[0]
+    t = d0.vars["temp_max"]
+    # 13 Open-Meteo-Modelle + met.no
+    assert t.n_models == len(openmeteo.MODELS) - 1 + 1
+    assert t.n_members == 51 + 31
+    assert t.ens_p10 < t.ens_p50 < t.ens_p90
+    assert "jma_seamless" in t.outliers               # Ausreisser erkannt
+    assert d0.weather_code == 1 and d0.weather_agreement > 0.8
+
+
+def test_rain_probability_and_confidence(fake_apis):
+    rep = service.forecast("Zürich", days=5)
+    for d in rep.days:
+        assert 0 <= d.rain_probability <= 1
+        assert d.confidence in ("hoch", "mittel", "niedrig")
+
+
+def test_renderers(fake_apis):
+    rep = service.forecast("Zürich", days=5)
+    table = render.render_table(rep, detail=True)
+    assert "Zürich" in table and "Tmax" in table and "ECMWF IFS" in table
+    assert "| Tag |" in render.render_markdown(rep)
+    compact = render.compact_for_llm(rep)
+    assert compact["tage"][0]["tmax_c"]["konsens"] is not None
+    import json
+    json.loads(render.render_json(rep))
+
+
+def test_metno_precip_no_double_count():
+    res = metno.parse(fake_metno(), "UTC")
+    # 21.12. UTC: 24 Stundenschritte à 0.1 mm (nicht zusätzlich die 6h-Summen)
+    assert res.daily["2026-12-21"]["precip_sum"] == pytest.approx(2.4)
+
+
+def test_ensemble_key_split():
+    assert ensemble._split_key("temperature_2m_member05_gfs025", ensemble.HOURLY, ["gfs025", "ecmwf_ifs025"]) \
+        == ("temperature_2m", 5, "gfs025")
+    assert ensemble._split_key("wind_gusts_10m_ecmwf_ifs025", ensemble.HOURLY, ["gfs025", "ecmwf_ifs025"]) \
+        == ("wind_gusts_10m", 0, "ecmwf_ifs025")
+
+
+def test_coordinates_input(fake_apis):
+    rep = service.forecast("47.37, 8.54", days=3)
+    assert rep.timezone == "Europe/Zurich"
+    assert len(rep.days) == 3
