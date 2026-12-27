@@ -526,6 +526,42 @@ function renderPrecipChart(days) {
   ]);
 }
 
+const roundedBar = (x, bw, yTop, yBase) => {
+  const r = Math.min(4, Math.max(0, yBase - yTop));
+  return `M${x - bw / 2},${yBase} V${yTop + r} Q${x - bw / 2},${yTop} ${x - bw / 2 + r},${yTop} H${x + bw / 2 - r} Q${x + bw / 2},${yTop} ${x + bw / 2},${yTop + r} V${yBase} Z`;
+};
+
+function renderSunChart(days) {
+  const box = $("#chart-sun"), card = $("#card-sun");
+  const has = days.some((d) => d.vars.sunshine_h?.consensus != null);
+  card.hidden = !has;
+  if (!has) return;
+  const maxV = Math.max(2, ...days.map((d) => Math.max(d.daylight ?? 0, d.vars.sunshine_h?.high ?? 0)));
+  const f = frame(box, days, niceTicks(0, maxV, 4), "h", 220);
+  const color = cssVar("--sun"), track = cssVar("--grid"), bw = Math.min(24, f.colW * 0.5);
+  days.forEach((d, i) => {
+    const s = d.vars.sunshine_h; if (!s || s.consensus == null) return;
+    const x = f.x(i), yBase = f.y(0);
+    // Tageslänge als heller Hintergrundbalken: so viel Sonne wäre maximal möglich
+    if (d.daylight != null) f.svg.append(svgEl("path", { fill: track, d: roundedBar(x, bw, f.y(d.daylight), yBase) }));
+    if (yBase - f.y(s.consensus) > 0.5) f.svg.append(svgEl("path", { fill: color, d: roundedBar(x, bw, f.y(s.consensus), yBase) }));
+    if (s.low != null) {
+      f.svg.append(svgEl("line", { x1: x, x2: x, y1: f.y(s.low), y2: f.y(s.high), stroke: cssVar("--text-secondary"), "stroke-width": 1.5 }));
+      for (const yy of [s.low, s.high]) f.svg.append(svgEl("line", { x1: x - 5, x2: x + 5, y1: f.y(yy), y2: f.y(yy), stroke: cssVar("--text-secondary"), "stroke-width": 1.5 }));
+    }
+    if (f.colW > 34) {
+      const t = svgEl("text", { x, y: Math.min(f.y(s.high ?? s.consensus), f.y(d.daylight ?? 0)) - 6, "text-anchor": "middle" });
+      t.textContent = `${fmt(s.consensus, 1)} h`; f.svg.append(t);
+    }
+  });
+  addHitColumns(f, days, (d) => [
+    [color, `${fmt(d.vars.sunshine_h?.consensus, 1)} h`, `Sonne (${fmt(d.vars.sunshine_h?.low, 1)}…${fmt(d.vars.sunshine_h?.high, 1)})`],
+    ...(d.daylight != null ? [[track, `${fmt(d.daylight, 1)} h`, "Tageslänge"]] : []),
+  ]);
+}
+
+const renderCharts = (days) => { renderTempChart(days); renderPrecipChart(days); renderSunChart(days); };
+
 // ---------- Ablauf ----------
 let lastDays = null;
 
@@ -557,7 +593,7 @@ async function run(query, days, preset) {
       ` · Stand ${new Date().toLocaleString("de-CH", { dateStyle: "short", timeStyle: "short" })}`;
     renderSummary(dayList); renderDetail(dayList);
     $("#result").hidden = false; $("#result").classList.remove("loading");
-    lastDays = dayList; renderTempChart(dayList); renderPrecipChart(dayList);
+    lastDays = dayList; renderCharts(dayList);
     status.textContent = "";
     currentLoc = loc; updateFavButton();
 
@@ -640,8 +676,8 @@ $("#fav-toggle").addEventListener("click", toggleFav);
 renderFavs();
 
 $("#form").addEventListener("submit", (e) => { e.preventDefault(); submit(); });
-let resizeT; window.addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (lastDays) { renderTempChart(lastDays); renderPrecipChart(lastDays); } }, 150); });
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (lastDays) { renderTempChart(lastDays); renderPrecipChart(lastDays); } });
+let resizeT; window.addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (lastDays) renderCharts(lastDays); }, 150); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (lastDays) renderCharts(lastDays); });
 
 const params = new URLSearchParams(location.search);
 if (params.get("tage")) $("#tage").value = params.get("tage");
