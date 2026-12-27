@@ -500,12 +500,12 @@ function renderPrecipChart(days) {
 // ---------- Ablauf ----------
 let lastDays = null;
 
-async function run(query, days) {
+async function run(query, days, preset) {
   const status = $("#status"), btn = $("#go");
   status.className = "status"; status.textContent = "Suche Ort …"; btn.disabled = true;
   $("#result").classList.add("loading"); $("#alternatives").replaceChildren();
   try {
-    const { loc, others } = await geocode(query);
+    const { loc, others } = preset ? { loc: preset, others: [] } : await geocode(query);
     status.textContent = `Hole Vorhersagen für ${locLabel(loc)} …`;
     const { latitude: lat, longitude: lon } = loc;
     const tzReq = loc.timezone || "auto";
@@ -530,13 +530,14 @@ async function run(query, days) {
     $("#result").hidden = false; $("#result").classList.remove("loading");
     lastDays = dayList; renderTempChart(dayList); renderPrecipChart(dayList);
     status.textContent = "";
+    currentLoc = loc; updateFavButton();
 
     if (others.length) {
       const alt = $("#alternatives");
       alt.append("Anderer Ort gemeint? ");
       for (const o of others) {
         const b = el("button", { type: "button" }, locLabel(o));
-        b.addEventListener("click", () => { $("#ort").value = `${o.latitude},${o.longitude}`; submit(locLabel(o)); });
+        b.addEventListener("click", () => submit(o));
         alt.append(b);
       }
     }
@@ -546,15 +547,68 @@ async function run(query, days) {
   } finally { btn.disabled = false; }
 }
 
-function submit(labelForUrl) {
-  const q = $("#ort").value.trim(), days = +$("#tage").value;
+// preset = bekannter Ort (Favorit, Vorschlag) -> ohne neue Ortssuche laden
+function submit(preset) {
+  const days = +$("#tage").value;
+  if (preset) $("#ort").value = preset.name;
+  const q = $("#ort").value.trim();
   if (!q) return;
   const url = new URL(location.href);
-  url.searchParams.set("ort", labelForUrl || q); url.searchParams.set("tage", days);
-  if (labelForUrl) url.searchParams.set("ort", q);
+  url.search = "";
+  url.searchParams.set("ort", q); url.searchParams.set("tage", days);
+  if (preset) { url.searchParams.set("lat", (+preset.latitude).toFixed(4)); url.searchParams.set("lon", (+preset.longitude).toFixed(4)); }
   history.replaceState(null, "", url);
-  run(q, days);
+  run(q, days, preset);
 }
+
+// ---------- Favoriten (im Browser gespeichert, pro Gerät) ----------
+const FAV_KEY = "wetter-agent-favoriten";
+let currentLoc = null;
+const favKey = (l) => `${(+l.latitude).toFixed(3)},${(+l.longitude).toFixed(3)}`;
+function loadFavs() {
+  try { const v = JSON.parse(localStorage.getItem(FAV_KEY) || "[]"); return Array.isArray(v) ? v : []; }
+  catch { return []; }
+}
+function saveFavs(favs) {
+  try { localStorage.setItem(FAV_KEY, JSON.stringify(favs)); }
+  catch { $("#status").textContent = "Favoriten können in diesem Browser nicht gespeichert werden (privates Surfen?)."; }
+  renderFavs(); updateFavButton();
+}
+function toggleFav() {
+  if (!currentLoc) return;
+  const favs = loadFavs(), k = favKey(currentLoc), i = favs.findIndex((f) => favKey(f) === k);
+  if (i >= 0) favs.splice(i, 1);
+  else favs.push({ name: currentLoc.name, admin1: currentLoc.admin1 || "", country: currentLoc.country || "",
+                   latitude: +currentLoc.latitude, longitude: +currentLoc.longitude, timezone: currentLoc.timezone || "auto" });
+  saveFavs(favs);
+}
+function updateFavButton() {
+  const btn = $("#fav-toggle");
+  if (!currentLoc) { btn.hidden = true; return; }
+  const on = loadFavs().some((f) => favKey(f) === favKey(currentLoc));
+  btn.hidden = false;
+  btn.textContent = on ? "★ Favorit" : "☆ Als Favorit speichern";
+  btn.setAttribute("aria-pressed", on ? "true" : "false");
+  btn.classList.toggle("on", on);
+}
+function renderFavs() {
+  const box = $("#favorites"), favs = loadFavs();
+  box.replaceChildren();
+  box.hidden = !favs.length;
+  if (!favs.length) return;
+  box.append(el("span", { class: "fav-label" }, "Favoriten:"));
+  favs.forEach((f, i) => {
+    const chip = el("span", { class: "fav-chip" });
+    const open = el("button", { type: "button", class: "fav-open", title: locLabel(f) }, f.name);
+    open.addEventListener("click", () => submit(f));
+    const del = el("button", { type: "button", class: "fav-del", "aria-label": `${f.name} aus Favoriten entfernen`, title: "Entfernen" }, "×");
+    del.addEventListener("click", () => { const all = loadFavs(); all.splice(i, 1); saveFavs(all); });
+    chip.append(open, del);
+    box.append(chip);
+  });
+}
+$("#fav-toggle").addEventListener("click", toggleFav);
+renderFavs();
 
 $("#form").addEventListener("submit", (e) => { e.preventDefault(); submit(); });
 let resizeT; window.addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (lastDays) { renderTempChart(lastDays); renderPrecipChart(lastDays); } }, 150); });
@@ -562,4 +616,6 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if
 
 const params = new URLSearchParams(location.search);
 if (params.get("tage")) $("#tage").value = params.get("tage");
-if (params.get("ort")) { $("#ort").value = params.get("ort"); submit(); }
+if (params.get("ort") && params.get("lat") && params.get("lon")) {
+  submit({ name: params.get("ort"), latitude: +params.get("lat"), longitude: +params.get("lon"), timezone: "auto" });
+} else if (params.get("ort")) { $("#ort").value = params.get("ort"); submit(); }

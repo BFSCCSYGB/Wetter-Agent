@@ -22,7 +22,7 @@ Unsicherheiten:
 Im Ordner `docs/` liegt eine Webseite, die ohne Installation im Browser läuft: Ort eingeben,
 Tage wählen, fertig. Sie zeigt die Tabelle mit Bandbreiten, ein Temperaturdiagramm
 (Konsens, P10–P90-Band, Punkte für jedes Modell), ein Niederschlagsdiagramm und auf Wunsch
-die Werte jedes Modells. Links lassen sich teilen, z. B. `…/?ort=Wien&tage=10`.
+die Werte jedes Modells. Links lassen sich teilen, z. B. `…/?ort=Wien&tage=10`. Mit „☆ Als Favorit speichern“ merkt sich die Seite Orte im Browser (pro Gerät, lokal, ohne Konto); sie erscheinen als Schaltflächen unter dem Suchfeld.
 
 **Veröffentlichen mit GitHub Pages:** im Repository unter *Settings → Pages* bei *Source*
 „Deploy from a branch“ wählen, Branch `main`, Ordner `/docs`, speichern. Nach etwa einer Minute

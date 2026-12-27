@@ -1,3 +1,4 @@
+[hidden] { display: none !important; }
 .viz-root {
   color-scheme: light;
   --page: #f9f9f9;
@@ -76,6 +77,16 @@ button:disabled { opacity: .6; cursor: progress; }
   background: none; border: 1px solid var(--border); color: var(--accent);
   padding: 2px 8px; font-size: .85rem; font-weight: 400; margin: 2px 4px 2px 0;
 }
+
+.favorites { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 8px; font-size: .9rem; }
+.favorites .fav-label { color: var(--text-secondary); margin-right: 2px; }
+.fav-chip { display: inline-flex; align-items: stretch; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-1); overflow: hidden; }
+.fav-chip button { background: none; border: 0; border-radius: 0; color: var(--text-primary); font-weight: 400; font-size: .92rem; padding: 5px 4px 5px 12px; }
+.fav-chip .fav-del { color: var(--text-secondary); padding: 5px 10px 5px 6px; }
+.fav-chip button:hover { background: var(--grid); }
+.title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.fav-toggle { background: none; color: var(--accent); border: 1px solid var(--border); font-size: .9rem; font-weight: 600; padding: 5px 12px; }
+.fav-toggle.on { color: var(--text-primary); }
 
 .card {
   background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px;
