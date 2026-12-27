@@ -25,6 +25,8 @@ def fake_forecast(params):
         daily[f"wind_gusts_10m_max_{m}"] = [25 + i] * len(DATES)
         daily[f"cloud_cover_mean_{m}"] = [50] * len(DATES)
         daily[f"weather_code_{m}"] = [1, 63, 2, 65, 3]
+        daily[f"sunshine_duration_{m}"] = [3600.0 * (2 + i % 4)] * len(DATES)
+        daily[f"daylight_duration_{m}"] = [9 * 3600.0] * len(DATES)
     # ein Modell ohne Daten (ausserhalb seines Gebiets)
     for k in list(daily):
         if k.endswith("_knmi_seamless"):
@@ -45,6 +47,7 @@ def fake_ensemble(params):
             hourly["wind_speed_10m" + suf] = [12.0] * len(times)
             hourly["wind_gusts_10m" + suf] = [30.0] * len(times)
             hourly["cloud_cover" + suf] = [60.0] * len(times)
+            hourly["sunshine_duration" + suf] = [3600.0 if 9 <= h % 24 < 14 else 0.0 for h in range(len(times))]
     return {"timezone": "Europe/Zurich", "hourly": hourly}
 
 
@@ -177,3 +180,24 @@ def test_weather_label_consistent_with_precip():
     assert derive_weather(20.0, 0.95, -2, -8, 100, [])[0] == "Starker Schneefall"
     assert derive_weather(8.0, 0.9, 9, 4, 100, [])[0] == "Regen"
     assert derive_weather(3.0, 0.8, 3, -1, 100, [])[0] == "Leichter Schneeregen"
+
+
+def test_sunshine(fake_apis):
+    rep = service.forecast("Zürich", days=5)
+    sun = rep.days[0].vars["sunshine_h"]
+    assert sun.n_models >= 10 and sun.n_members == 82
+    assert 2 <= sun.consensus <= 5 and sun.ens_p50 == pytest.approx(5)
+    assert rep.days[0].daylight_h == pytest.approx(9)
+    assert "Sonne h" in render.render_table(rep)
+
+
+def test_sunshine_rejected_falls_back(monkeypatch):
+    from weather_agent.http import HttpError
+
+    def get_json(url, params=None, **kw):
+        if "sunshine_duration" in params["daily"]:
+            raise HttpError(400, url, "unknown variable")
+        return fake_forecast(params)
+    monkeypatch.setattr("weather_agent.sources.openmeteo.get_json", get_json)
+    res, _ = openmeteo.fetch(47.37, 8.54, 5)
+    assert sum(r.ok for r in res) >= 10

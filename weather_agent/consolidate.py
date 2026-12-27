@@ -30,7 +30,7 @@ REGIONAL_DAYS = {
 }
 
 # Ab welcher Abweichung vom Median gilt ein Modell als Ausreisser (absolut)
-OUTLIER_ABS = {"temp_max": 3.0, "temp_min": 3.0, "precip_sum": 8.0, "wind_max": 15.0, "gust_max": 20.0, "cloud_cover": 40.0}
+OUTLIER_ABS = {"sunshine_h": 3.0, "temp_max": 3.0, "temp_min": 3.0, "precip_sum": 8.0, "wind_max": 15.0, "gust_max": 20.0, "cloud_cover": 40.0}
 
 
 def percentile(xs: list[float], p: float) -> float:
@@ -100,6 +100,7 @@ class DaySummary:
     rain_probability: float | None     # 0..1
     confidence: str
     confidence_reasons: list[str]
+    daylight_h: float | None = None    # astronomische Tageslänge
 
     def to_dict(self) -> dict:
         return {
@@ -107,6 +108,7 @@ class DaySummary:
             "wetter": self.weather,
             "wetter_modelle": None if self.votes is None else {"dafuer": self.votes[0], "gesamt": self.votes[1]},
             "regenwahrscheinlichkeit": None if self.rain_probability is None else round(self.rain_probability, 2),
+            "tageslaenge_h": None if self.daylight_h is None else round(self.daylight_h, 1),
             "konfidenz": self.confidence,
             "konfidenz_gruende": self.confidence_reasons,
             "variablen": {k: v.to_dict() for k, v in self.vars.items()},
@@ -157,6 +159,14 @@ def _confidence(vs: dict[str, VarStats], rain_prob: float | None) -> tuple[str, 
         reasons.append(f"Niederschlagsmenge stark streuend ({p.low:.0f}–{p.high:.0f} mm)")
     level = "hoch" if score == 0 else "mittel" if score <= 2 else "niedrig"
     return level, reasons or ["Modelle weitgehend einig"]
+
+
+def _cap(st: VarStats, limit: float) -> None:
+    """Sonnenstunden können die Tageslänge nicht übersteigen (Rundung/Modellartefakte)."""
+    for k in ("consensus", "model_min", "model_max", "ens_p10", "ens_p50", "ens_p90"):
+        v = getattr(st, k)
+        if v is not None:
+            setattr(st, k, min(v, limit))
 
 
 def _active_models(ok: list[SourceResult], dates: list[str]) -> dict[str, list[SourceResult]]:
@@ -225,5 +235,9 @@ def consolidate(results: list[SourceResult]) -> list[DaySummary]:
             votes = (n_wet if wet_day else len(det_p) - n_wet, len(det_p))
 
         conf, reasons = _confidence(vs, rain_prob)
-        days.append(DaySummary(d, vs, text, icon, votes, rain_prob, conf, reasons))
+        daylight = next((r.daily[d]["daylight_h"] for r in ok
+                         if d in r.daily and r.daily[d].get("daylight_h") is not None), None)
+        if daylight is not None and "sunshine_h" in vs:
+            _cap(vs["sunshine_h"], daylight)
+        days.append(DaySummary(d, vs, text, icon, votes, rain_prob, conf, reasons, daylight))
     return days

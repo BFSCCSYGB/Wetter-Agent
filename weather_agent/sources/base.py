@@ -16,6 +16,7 @@ VARIABLES = (
     "wind_max",        # km/h (10 m)
     "gust_max",        # km/h
     "cloud_cover",     # % Tagesmittel
+    "sunshine_h",      # Sonnenscheindauer in Stunden
 )
 
 

@@ -36,14 +36,18 @@ const DAILY_MAP = {
   wind_speed_10m_max: "wind_max",
   wind_gusts_10m_max: "gust_max",
   cloud_cover_mean: "cloud_cover",
+  sunshine_duration: "sunshine_h",
+  daylight_duration: "daylight_h",
 };
+const SCALE = { sunshine_duration: 1 / 3600, daylight_duration: 1 / 3600 };   // Sekunden -> Stunden
+const OPTIONAL_DAILY = ["sunshine_duration", "daylight_duration"];
 // Regionale Modelle nur innerhalb ihrer Reichweite (Tage inkl. heute); danach füllt
 // Open-Meteo sie mit einem Globalmodell auf, das sonst doppelt zählen würde.
 const REGIONAL_DAYS = { knmi_seamless: 3, dmi_seamless: 3, metno_seamless: 3, meteoswiss_icon_seamless: 5 };
-const VARIABLES = ["temp_max", "temp_min", "precip_sum", "wind_max", "gust_max", "cloud_cover"];
-const HOURLY = ["temperature_2m", "precipitation", "wind_speed_10m", "wind_gusts_10m", "cloud_cover"];
+const VARIABLES = ["temp_max", "temp_min", "precip_sum", "wind_max", "gust_max", "cloud_cover", "sunshine_h"];
+const HOURLY = ["temperature_2m", "precipitation", "wind_speed_10m", "wind_gusts_10m", "cloud_cover", "sunshine_duration"];
 const RAIN_MM = 1.0;
-const OUTLIER_ABS = { temp_max: 3, temp_min: 3, precip_sum: 8, wind_max: 15, gust_max: 20 };
+const OUTLIER_ABS = { sunshine_h: 3, temp_max: 3, temp_min: 3, precip_sum: 8, wind_max: 15, gust_max: 20 };
 
 const WMO = {
   0: ["Klar", "☀️"], 1: ["Überwiegend klar", "🌤️"], 2: ["Teilweise bewölkt", "⛅"], 3: ["Bedeckt", "☁️"],
@@ -100,7 +104,7 @@ async function getJSON(url, params) {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) q.set(k, Array.isArray(v) ? v.join(",") : v);
   const r = await fetch(`${url}?${q}`);
-  if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 160)}`);
+  if (!r.ok) { const e = new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 160)}`); e.status = r.status; throw e; }
   return r.json();
 }
 
@@ -130,14 +134,20 @@ async function fetchModels(lat, lon, days, tz) {
     const res = { model, kind: "det", daily: {}, codes: {} };
     const key = (v) => models.length === 1 && v in daily ? v : `${v}_${model}`;
     for (const [om, v] of Object.entries(DAILY_MAP)) {
-      (daily[key(om)] || []).forEach((x, i) => { if (x != null) (res.daily[dates[i]] ??= {})[v] = x; });
+      (daily[key(om)] || []).forEach((x, i) => { if (x != null) (res.daily[dates[i]] ??= {})[v] = x * (SCALE[om] ?? 1); });
     }
     (daily[key("weather_code")] || []).forEach((x, i) => { if (x != null) res.codes[dates[i]] = x; });
     if (!Object.keys(res.daily).length) res.error = "keine Daten (ausserhalb Modellgebiet)";
     return res;
   });
   try {
-    const data = await getJSON(FORECAST_URL, { ...params, models: ids });
+    let data;
+    try { data = await getJSON(FORECAST_URL, { ...params, models: ids }); }
+    catch (e) {   // Sonnenschein/Tageslänge sind Zusatzwerte: bei Ablehnung ohne sie erneut
+      if (e.status !== 400) throw e;
+      params.daily = params.daily.filter((v) => !OPTIONAL_DAILY.includes(v));
+      data = await getJSON(FORECAST_URL, { ...params, models: ids });
+    }
     return { results: parse(data, ids), tz: data.timezone };
   } catch (e) {
     // Fallback: einzeln abfragen
@@ -153,7 +163,13 @@ async function fetchModels(lat, lon, days, tz) {
 async function fetchEnsemble(model, lat, lon, days, tz) {
   const res = { model, kind: "ens", daily: {}, codes: {} };
   try {
-    const data = await getJSON(ENSEMBLE_URL, { latitude: lat, longitude: lon, hourly: HOURLY, models: [model], forecast_days: days, timezone: tz, wind_speed_unit: "kmh" });
+    const q = { latitude: lat, longitude: lon, hourly: HOURLY, models: [model], forecast_days: days, timezone: tz, wind_speed_unit: "kmh" };
+    let data;
+    try { data = await getJSON(ENSEMBLE_URL, q); }
+    catch (e) {
+      if (e.status !== 400) throw e;
+      data = await getJSON(ENSEMBLE_URL, { ...q, hourly: HOURLY.filter((v) => v !== "sunshine_duration") });
+    }
     const h = data.hourly || {}, dates = (h.time || []).map((t) => t.slice(0, 10));
     for (const [key, values] of Object.entries(h)) {
       if (key === "time") continue;
@@ -170,6 +186,7 @@ async function fetchEnsemble(model, lat, lon, days, tz) {
         else if (v === "wind_speed_10m") push("wind_max", Math.max(...xs));
         else if (v === "wind_gusts_10m") push("gust_max", Math.max(...xs));
         else if (v === "cloud_cover") push("cloud_cover", xs.reduce((a, b) => a + b, 0) / xs.length);
+        else if (v === "sunshine_duration") push("sunshine_h", xs.reduce((a, b) => a + b, 0) / 3600);
       }
     }
     if (!Object.keys(res.daily).length) res.error = "keine Ensemble-Daten";
@@ -324,7 +341,10 @@ function consolidate(results) {
     const p = vars.precip_sum;
     if (p && p.high - (p.low || 0) > 10) { score += 1; reasons.push(`Niederschlagsmenge stark streuend (${fmt(p.low)}–${fmt(p.high)} mm)`); }
     const conf = score === 0 ? "hoch" : score <= 2 ? "mittel" : "niedrig";
-    days.push({ date: d, vars, weather, icon, votes, rainP, conf, reasons });
+    const daylight = ok.map((r) => r.daily[d]?.daylight_h).find((x) => x != null) ?? null;
+    const sun = vars.sunshine_h;
+    if (sun && daylight != null) for (const k of ["consensus", "min", "max", "p10", "p50", "p90", "low", "high"]) if (sun[k] != null) sun[k] = Math.min(sun[k], daylight);
+    days.push({ date: d, vars, weather, icon, votes, rainP, conf, reasons, daylight });
   }
   return days;
 }
@@ -337,6 +357,15 @@ function bandCell(v, nd = 0) {
   return td;
 }
 
+function sunCell(d) {
+  const td = bandCell(d.vars.sunshine_h, 1);
+  if (d.vars.sunshine_h && d.daylight != null) {
+    td.append(el("span", { class: "band" }, ` / ${fmt(d.daylight)}`));
+    td.title = `Erwartete Sonnenstunden von ${fmt(d.daylight, 1)} h Tageslicht`;
+  }
+  return td;
+}
+
 function renderSummary(days) {
   const tb = $("#summary tbody"); tb.replaceChildren();
   for (const d of days) {
@@ -344,7 +373,7 @@ function renderSummary(days) {
       el("td", {}, dayLabel(d.date)),
       el("td", { title: d.votes ? `${d.votes[0]} von ${d.votes[1]} Einzelmodellen sehen das so` : "" },
         `${d.icon} ${d.weather}`, d.votes ? el("span", { class: "band" }, ` ${d.votes[0]}/${d.votes[1]}`) : ""),
-      bandCell(d.vars.temp_max), bandCell(d.vars.temp_min), bandCell(d.vars.precip_sum, 1),
+      bandCell(d.vars.temp_max), bandCell(d.vars.temp_min), sunCell(d), bandCell(d.vars.precip_sum, 1),
       el("td", { class: "num" }, d.rainP == null ? "–" : `${Math.round(d.rainP * 100)} %`),
       bandCell(d.vars.gust_max),
       el("td", {}, el("span", { class: `badge ${d.conf}` }, d.conf)),
@@ -361,7 +390,7 @@ function renderSummary(days) {
 
 function renderDetail(days) {
   const box = $("#detail"); box.replaceChildren();
-  for (const [v, label, nd] of [["temp_max", "Tmax °C", 1], ["temp_min", "Tmin °C", 1], ["precip_sum", "Niederschlag mm", 1]]) {
+  for (const [v, label, nd] of [["temp_max", "Tmax °C", 1], ["temp_min", "Tmin °C", 1], ["precip_sum", "Niederschlag mm", 1], ["sunshine_h", "Sonne h", 1]]) {
     const models = [...new Set(days.flatMap((d) => Object.keys(d.vars[v]?.perModel || {})))].sort((a, b) => (MODELS[a] || a).localeCompare(MODELS[b] || b));
     const table = el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "Modell"), ...days.map((d) => el("th", { class: "num" }, dayLabel(d.date))))));
     const tb = el("tbody");

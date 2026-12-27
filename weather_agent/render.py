@@ -28,6 +28,13 @@ def _weather(d: DaySummary, icon: bool = False) -> str:
     return txt
 
 
+def _sun(d: DaySummary) -> str:
+    s = _band(d.vars.get("sunshine_h"), "{:.1f}")
+    if s != "–" and d.daylight_h is not None:
+        s += f" /{d.daylight_h:.0f}"
+    return s
+
+
 def _day_label(d: str) -> str:
     dt = date.fromisoformat(d)
     return f"{WEEKDAYS[dt.weekday()]} {dt.day:02d}.{dt.month:02d}."
@@ -86,12 +93,13 @@ def render_table(report: Report, detail: bool = False) -> str:
             _weather(d),
             _band(v.get("temp_max")),
             _band(v.get("temp_min")),
+            _sun(d),
             _band(v.get("precip_sum"), "{:.1f}"),
             "–" if d.rain_probability is None else f"{d.rain_probability:.0%}",
             _band(v.get("gust_max")),
             _conf(d.confidence),
         ])
-    out.append(_table(rows, ["Tag", "Wetter", "Tmax °C", "Tmin °C", "Niederschlag mm", "P(≥1mm)", "Böen km/h", "Konfidenz"]))
+    out.append(_table(rows, ["Tag", "Wetter", "Tmax °C", "Tmin °C", "Sonne h", "Niederschlag mm", "P(≥1mm)", "Böen km/h", "Konfidenz"]))
 
     notes = []
     for d in report.days:
@@ -115,7 +123,7 @@ def render_model_detail(report: Report) -> str:
     """Matrix Modell x Tag für Tmax / Niederschlag."""
     blocks = []
     for var, label, fmt in (("temp_max", "Tmax °C", "{:.1f}"), ("temp_min", "Tmin °C", "{:.1f}"),
-                            ("precip_sum", "Niederschlag mm", "{:.1f}")):
+                            ("precip_sum", "Niederschlag mm", "{:.1f}"), ("sunshine_h", "Sonne h", "{:.1f}")):
         models = sorted({m for d in report.days if var in d.vars for m in d.vars[var].per_model})
         header = [label] + [_day_label(d.date) for d in report.days]
         rows = []
@@ -140,14 +148,14 @@ def render_markdown(report: Report) -> str:
     loc = report.location
     lines = [f"## Wetter für {loc.label}", "",
              f"Quellen: {_sources_line(report)}  ", f"Erstellt: {report.generated_at} (UTC)", "",
-             "| Tag | Wetter | Tmax °C | Tmin °C | Niederschlag mm | P(≥1mm) | Böen km/h | Konfidenz |",
-             "|---|---|---|---|---|---|---|---|"]
+             "| Tag | Wetter | Tmax °C | Tmin °C | Sonne h | Niederschlag mm | P(≥1mm) | Böen km/h | Konfidenz |",
+             "|---|---|---|---|---|---|---|---|---|"]
     for d in report.days:
         v = d.vars
         lines.append("| " + " | ".join([
             _day_label(d.date),
             _weather(d, icon=True),
-            _band(v.get("temp_max")), _band(v.get("temp_min")), _band(v.get("precip_sum"), "{:.1f}"),
+            _band(v.get("temp_max")), _band(v.get("temp_min")), _sun(d), _band(v.get("precip_sum"), "{:.1f}"),
             "–" if d.rain_probability is None else f"{d.rain_probability:.0%}",
             _band(v.get("gust_max")), d.confidence]) + " |")
     lines += ["", "_Konsens = Median der Modelle; Klammer = Ensemble P10…P90._"]
@@ -184,6 +192,8 @@ def compact_for_llm(report: Report) -> dict:
             "wind_kmh": var(d.vars.get("wind_max"), 0),
             "boeen_kmh": var(d.vars.get("gust_max"), 0),
             "bewoelkung_pct": var(d.vars.get("cloud_cover"), 0),
+            "sonnenschein_h": var(d.vars.get("sunshine_h")),
+            "tageslaenge_h": None if d.daylight_h is None else round(d.daylight_h, 1),
             "konfidenz": d.confidence,
             "konfidenz_gruende": d.confidence_reasons,
         } for d in report.days],

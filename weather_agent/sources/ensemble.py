@@ -11,7 +11,7 @@ import re
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
-from ..http import get_json
+from ..http import HttpError, get_json
 from .base import SourceResult
 
 ENSEMBLE_URL = "https://ensemble-api.open-meteo.com/v1/ensemble"
@@ -23,7 +23,7 @@ MODELS: dict[str, str] = {
     "gem_global": "GEM GEPS (21 Member)",
 }
 
-HOURLY = ["temperature_2m", "precipitation", "wind_speed_10m", "wind_gusts_10m", "cloud_cover"]
+HOURLY = ["temperature_2m", "precipitation", "wind_speed_10m", "wind_gusts_10m", "cloud_cover", "sunshine_duration"]
 
 # Stundenvariable -> [(Tagesvariable, Aggregation)]
 AGG = {
@@ -32,6 +32,7 @@ AGG = {
     "wind_speed_10m": [("wind_max", max)],
     "wind_gusts_10m": [("gust_max", max)],
     "cloud_cover": [("cloud_cover", lambda xs: sum(xs) / len(xs))],
+    "sunshine_duration": [("sunshine_h", lambda xs: sum(xs) / 3600)],
 }
 
 def _split_key(key: str, hourly_vars: list[str], models: list[str]):
@@ -89,7 +90,14 @@ def _parse(data: dict, models: list[str], min_hours: int = 18) -> list[SourceRes
 
 def _fetch_one(params: dict, model: str) -> SourceResult:
     try:
-        return _parse(get_json(ENSEMBLE_URL, params | {"models": [model]}, timeout=40), [model])[0]
+        try:
+            data = get_json(ENSEMBLE_URL, params | {"models": [model]}, timeout=40)
+        except HttpError as e:   # Sonnenschein nicht verfügbar -> ohne erneut
+            if e.status != 400:
+                raise
+            data = get_json(ENSEMBLE_URL, params | {"models": [model],
+                            "hourly": [v for v in HOURLY if v != "sunshine_duration"]}, timeout=40)
+        return _parse(data, [model])[0]
     except Exception as exc:  # noqa: BLE001
         return SourceResult(source="open-meteo-ensemble", model=model, kind="ensemble", error=str(exc))
 

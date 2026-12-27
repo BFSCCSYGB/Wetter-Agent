@@ -37,7 +37,12 @@ DAILY_MAP = {
     "wind_speed_10m_max": "wind_max",
     "wind_gusts_10m_max": "gust_max",
     "cloud_cover_mean": "cloud_cover",
+    "sunshine_duration": "sunshine_h",
+    "daylight_duration": "daylight_h",
 }
+# Umrechnung in die kanonische Einheit (Sekunden -> Stunden)
+SCALE = {"sunshine_duration": 1 / 3600, "daylight_duration": 1 / 3600}
+OPTIONAL = ("sunshine_duration", "daylight_duration")
 
 
 def _parse(data: dict, models: list[str]) -> list[SourceResult]:
@@ -54,7 +59,7 @@ def _parse(data: dict, models: list[str]) -> list[SourceResult]:
                 continue
             for d, v in zip(dates, values):
                 if v is not None:
-                    res.daily.setdefault(d, {})[var] = float(v)
+                    res.daily.setdefault(d, {})[var] = float(v) * SCALE.get(om_var, 1)
         codes = daily.get("weather_code" if single and "weather_code" in daily else f"weather_code_{model}") or []
         for d, c in zip(dates, codes):
             if c is not None:
@@ -78,6 +83,14 @@ def fetch(lat: float, lon: float, days: int = 7, models: list[str] | None = None
         "timezone": timezone,
         "wind_speed_unit": "kmh",
     }
+    try:
+        data = get_json(FORECAST_URL, params)
+        return _parse(data, models), data.get("timezone", "UTC")
+    except HttpError as e:
+        if e.status != 400:
+            raise
+    # Sonnenschein/Tageslänge sind Zusatzwerte: bei Ablehnung ohne sie erneut versuchen.
+    params["daily"] = [v for v in params["daily"] if v not in OPTIONAL]
     try:
         data = get_json(FORECAST_URL, params)
         return _parse(data, models), data.get("timezone", "UTC")
