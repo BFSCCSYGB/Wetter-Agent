@@ -91,7 +91,7 @@ def render_table(report: Report, detail: bool = False) -> str:
             _band(v.get("gust_max")),
             _conf(d.confidence),
         ])
-    out.append(_table(rows, ["Tag", "Wetter", "Tmax °C", "Tmin °C", "Regen mm", "P(≥1mm)", "Böen km/h", "Konfidenz"]))
+    out.append(_table(rows, ["Tag", "Wetter", "Tmax °C", "Tmin °C", "Niederschlag mm", "P(≥1mm)", "Böen km/h", "Konfidenz"]))
 
     notes = []
     for d in report.days:
@@ -140,7 +140,7 @@ def render_markdown(report: Report) -> str:
     loc = report.location
     lines = [f"## Wetter für {loc.label}", "",
              f"Quellen: {_sources_line(report)}  ", f"Erstellt: {report.generated_at} (UTC)", "",
-             "| Tag | Wetter | Tmax °C | Tmin °C | Regen mm | P(≥1mm) | Böen km/h | Konfidenz |",
+             "| Tag | Wetter | Tmax °C | Tmin °C | Niederschlag mm | P(≥1mm) | Böen km/h | Konfidenz |",
              "|---|---|---|---|---|---|---|---|"]
     for d in report.days:
         v = d.vars

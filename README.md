@@ -8,7 +8,7 @@ Ensembles werden abgefragt und zu **einer** Sicht zusammengeführt, mit **Streuu
 Wetter für Zürich, Zürich, Schweiz  (47.37, 8.54, Europe/Zurich)
 Quellen: 14 Modelle, 4 Ensembles (143 Member)
 
-Tag        Wetter             Tmax °C   Tmin °C  Regen mm       P(≥1mm)  Böen km/h   Konfidenz
+Tag        Wetter             Tmax °C   Tmin °C  Niederschlag mm P(≥1mm)  Böen km/h   Konfidenz
 Mo 21.12.  Überwiegend klar   7 (6…8)   0 (-1…1) 0.0 (0.0…0.4)  4%       31 (25…36)  hoch
 Di 22.12.  Regen              8 (6…10)  2 (0…3)  7.5 (2.0…14)   92%      48 (35…62)  mittel
 ...

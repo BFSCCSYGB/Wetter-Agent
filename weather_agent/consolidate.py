@@ -150,7 +150,7 @@ def _confidence(vs: dict[str, VarStats], rain_prob: float | None) -> tuple[str, 
         reasons.append(f"Modelle uneinig bei Tmax (σ {t.model_std:.1f} °C)")
     if rain_prob is not None and 0.3 <= rain_prob <= 0.7:
         score += 1
-        reasons.append(f"Regen unsicher ({rain_prob:.0%})")
+        reasons.append(f"Niederschlag unsicher ({rain_prob:.0%})")
     p = vs.get("precip_sum")
     if p and p.high is not None and p.consensus is not None and p.high - (p.low or 0) > 10:
         score += 1

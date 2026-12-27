@@ -320,7 +320,7 @@ function consolidate(results) {
     if (spread > 6) { score += 2; reasons.push(`Tmax-Streuung gross (${fmt(spread, 1)} °C)`); }
     else if (spread > 3) { score += 1; reasons.push(`Tmax-Streuung mittel (${fmt(spread, 1)} °C)`); }
     if (t.nModels >= 3 && t.std > 2) { score += 1; reasons.push(`Modelle uneinig bei Tmax (σ ${fmt(t.std, 1)} °C)`); }
-    if (rainP != null && rainP >= 0.3 && rainP <= 0.7) { score += 1; reasons.push(`Regen unsicher (${Math.round(rainP * 100)} %)`); }
+    if (rainP != null && rainP >= 0.3 && rainP <= 0.7) { score += 1; reasons.push(`Niederschlag unsicher (${Math.round(rainP * 100)} %)`); }
     const p = vars.precip_sum;
     if (p && p.high - (p.low || 0) > 10) { score += 1; reasons.push(`Niederschlagsmenge stark streuend (${fmt(p.low)}–${fmt(p.high)} mm)`); }
     const conf = score === 0 ? "hoch" : score <= 2 ? "mittel" : "niedrig";
