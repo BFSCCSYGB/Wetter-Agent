@@ -28,6 +28,8 @@ die Werte jedes Modells. Links lassen sich teilen, z. B. `…/?ort=Wien&tage=10`
 „Deploy from a branch“ wählen, Branch `main`, Ordner `/docs`, speichern. Nach etwa einer Minute
 ist die Seite unter `https://<benutzername>.github.io/<repository>/` erreichbar.
 
+Nach Änderungen an `app.js` oder `style.css` die Versionsnummer `?v=` in `docs/index.html` erhöhen, sonst laden Browser bis zu 10 Minuten lang die alte Datei aus dem Zwischenspeicher.
+
 Lokal testen: `cd docs && python3 -m http.server` und http://localhost:8000 öffnen.
 
 ## Datenquellen

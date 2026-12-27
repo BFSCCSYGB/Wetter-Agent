@@ -560,7 +560,13 @@ function renderSunChart(days) {
   ]);
 }
 
-const renderCharts = (days) => { renderTempChart(days); renderPrecipChart(days); renderSunChart(days); };
+// Jede Grafik für sich: ein Fehler in einer Grafik soll die anderen nicht verhindern.
+function renderCharts(days) {
+  for (const [fn, box] of [[renderTempChart, "#chart-temp"], [renderPrecipChart, "#chart-precip"], [renderSunChart, "#chart-sun"]]) {
+    try { fn(days); }
+    catch (e) { console.error(e); $(box).replaceChildren(el("p", { class: "meta" }, `Grafik konnte nicht gezeichnet werden: ${e.message}`)); }
+  }
+}
 
 // ---------- Ablauf ----------
 let lastDays = null;
