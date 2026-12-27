@@ -104,7 +104,7 @@ def test_full_pipeline(fake_apis):
     assert t.n_members == 51 + 31
     assert t.ens_p10 < t.ens_p50 < t.ens_p90
     assert "jma_seamless" in t.outliers               # Ausreisser erkannt
-    assert d0.weather_code == 1 and d0.weather_agreement > 0.8
+    assert d0.weather and d0.votes and d0.votes[1] == t.n_models
 
 
 def test_rain_probability_and_confidence(fake_apis):
@@ -142,3 +142,38 @@ def test_coordinates_input(fake_apis):
     rep = service.forecast("47.37, 8.54", days=3)
     assert rep.timezone == "Europe/Zurich"
     assert len(rep.days) == 3
+
+
+def _det(model, daily):
+    from weather_agent.sources.base import SourceResult
+    return SourceResult("open-meteo", model, daily=daily)
+
+
+def test_regional_models_only_within_range():
+    from weather_agent.consolidate import _active_models
+    dates = [f"2027-01-0{i}" for i in range(1, 8)]
+    glob = _det("ecmwf_ifs025", {d: {"temp_max": 1.0, "temp_min": -3.0, "precip_sum": 0.0} for d in dates})
+    reg = _det("knmi_seamless", {d: {"temp_max": 2.0 + i, "temp_min": -2.0, "precip_sum": 1.0} for i, d in enumerate(dates)})
+    act = _active_models([glob, reg], dates)
+    assert [r.model for r in act[dates[0]]] == ["ecmwf_ifs025", "knmi_seamless"]
+    assert [r.model for r in act[dates[3]]] == ["ecmwf_ifs025"]       # ausserhalb der Reichweite
+
+
+def test_identical_models_count_once():
+    from weather_agent.consolidate import _active_models
+    v = {"temp_max": 1.04, "temp_min": -3.0, "precip_sum": 2.0}
+    act = _active_models([_det("gfs_seamless", {"2027-01-01": dict(v)}), _det("jma_seamless", {"2027-01-01": dict(v)})],
+                         ["2027-01-01"])
+    assert len(act["2027-01-01"]) == 1
+
+
+def test_weather_label_consistent_with_precip():
+    from weather_agent.weathercodes import derive_weather
+    # Der gemeldete Fall: Median 0 mm, aber 72 % der Ensemble-Läufe nass, -4 °C
+    assert derive_weather(0.0, 0.72, -4, -16, None, [75, 3, 3])[0] == "Leichter Schneefall"
+    # Trocken, auch wenn einzelne Modelle "starken Schneefall" melden
+    assert derive_weather(0.0, 0.1, -4, -16, 90, [75, 3, 3, 2])[0] == "Bedeckt"
+    assert derive_weather(0.2, 0.4, -4, -16, 30, [])[0] == "Überwiegend klar, Schnee möglich"
+    assert derive_weather(20.0, 0.95, -2, -8, 100, [])[0] == "Starker Schneefall"
+    assert derive_weather(8.0, 0.9, 9, 4, 100, [])[0] == "Regen"
+    assert derive_weather(3.0, 0.8, 3, -1, 100, [])[0] == "Leichter Schneeregen"

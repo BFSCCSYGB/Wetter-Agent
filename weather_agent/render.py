@@ -9,7 +9,6 @@ from datetime import date
 from .consolidate import DaySummary, VarStats
 from .service import Report
 from .sources import ensemble, openmeteo
-from .weathercodes import describe
 
 WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 MODEL_NAMES = {**openmeteo.MODELS, "metno_locationforecast": "MET Norway (met.no)"}
@@ -20,6 +19,13 @@ _COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
 
 def _c(text: str, code: str) -> str:
     return f"\033[{code}m{text}\033[0m" if _COLOR else text
+
+
+def _weather(d: DaySummary, icon: bool = False) -> str:
+    txt = f"{d.weather_icon} {d.weather}" if icon else d.weather
+    if d.votes:
+        txt += f" ({d.votes[0]}/{d.votes[1]})"
+    return txt
 
 
 def _day_label(d: str) -> str:
@@ -69,7 +75,7 @@ def render_table(report: Report, detail: bool = False) -> str:
     out = [
         _c(f"Wetter für {loc.label}", "1;36") + f"  ({loc.latitude:.2f}, {loc.longitude:.2f}, {report.timezone})",
         "Quellen: " + _sources_line(report),
-        "Werte: Konsens = Median der Modelle; Klammer = Ensemble P10…P90 (sonst Modell-Min…Max)",
+        "Werte: Konsens = Median der Modelle; Klammer = Ensemble P10…P90 (sonst Modell-Min…Max); Wetter (x/n) = so viele Modelle sehen das",
         "",
     ]
     rows = []
@@ -77,7 +83,7 @@ def render_table(report: Report, detail: bool = False) -> str:
         v = d.vars
         rows.append([
             _day_label(d.date),
-            describe(d.weather_code, with_icon=False) if d.weather_code is not None else "–",
+            _weather(d),
             _band(v.get("temp_max")),
             _band(v.get("temp_min")),
             _band(v.get("precip_sum"), "{:.1f}"),
@@ -140,7 +146,7 @@ def render_markdown(report: Report) -> str:
         v = d.vars
         lines.append("| " + " | ".join([
             _day_label(d.date),
-            describe(d.weather_code) if d.weather_code is not None else "–",
+            _weather(d, icon=True),
             _band(v.get("temp_max")), _band(v.get("temp_min")), _band(v.get("precip_sum"), "{:.1f}"),
             "–" if d.rain_probability is None else f"{d.rain_probability:.0%}",
             _band(v.get("gust_max")), d.confidence]) + " |")
@@ -169,8 +175,8 @@ def compact_for_llm(report: Report) -> dict:
         "tage": [{
             "datum": d.date,
             "wochentag": _day_label(d.date)[:2],
-            "wetter": describe(d.weather_code, with_icon=False) if d.weather_code is not None else None,
-            "wetter_einigkeit": None if d.weather_agreement is None else round(d.weather_agreement, 2),
+            "wetter": d.weather,
+            "modelle_die_das_sehen": None if d.votes is None else f"{d.votes[0]} von {d.votes[1]}",
             "regenwahrscheinlichkeit": None if d.rain_probability is None else round(d.rain_probability, 2),
             "tmax_c": var(d.vars.get("temp_max")),
             "tmin_c": var(d.vars.get("temp_min")),

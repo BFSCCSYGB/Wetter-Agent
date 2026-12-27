@@ -35,9 +35,13 @@ const DAILY_MAP = {
   precipitation_sum: "precip_sum",
   wind_speed_10m_max: "wind_max",
   wind_gusts_10m_max: "gust_max",
+  cloud_cover_mean: "cloud_cover",
 };
-const VARIABLES = ["temp_max", "temp_min", "precip_sum", "wind_max", "gust_max"];
-const HOURLY = ["temperature_2m", "precipitation", "wind_speed_10m", "wind_gusts_10m"];
+// Regionale Modelle nur innerhalb ihrer Reichweite (Tage inkl. heute); danach füllt
+// Open-Meteo sie mit einem Globalmodell auf, das sonst doppelt zählen würde.
+const REGIONAL_DAYS = { knmi_seamless: 3, dmi_seamless: 3, metno_seamless: 3, meteoswiss_icon_seamless: 5 };
+const VARIABLES = ["temp_max", "temp_min", "precip_sum", "wind_max", "gust_max", "cloud_cover"];
+const HOURLY = ["temperature_2m", "precipitation", "wind_speed_10m", "wind_gusts_10m", "cloud_cover"];
 const RAIN_MM = 1.0;
 const OUTLIER_ABS = { temp_max: 3, temp_min: 3, precip_sum: 8, wind_max: 15, gust_max: 20 };
 
@@ -91,11 +95,6 @@ const fmt = (v, nd = 0) => v == null ? "–" : (Math.abs(v) < 0.05 && nd === 0 ?
 const dayLabel = (d) => { const [y, m, dd] = d.split("-").map(Number); const dt = new Date(Date.UTC(y, m - 1, dd)); return `${WEEKDAYS[dt.getUTCDay()]} ${String(dd).padStart(2, "0")}.${String(m).padStart(2, "0")}.`; };
 const wmoText = (c) => (WMO[c] || [`Code ${c}`, "?"])[0];
 const wmoIcon = (c) => (WMO[c] || ["", ""])[1];
-function wmoCategory(c) {
-  if (c <= 1) return "sonnig"; if (c === 2) return "wechselhaft"; if (c === 3) return "bedeckt";
-  if (c === 45 || c === 48) return "nebel"; if ([71, 73, 75, 77, 85, 86].includes(c)) return "schnee";
-  if (c >= 95) return "gewitter"; return "regen";
-}
 
 async function getJSON(url, params) {
   const q = new URLSearchParams();
@@ -170,6 +169,7 @@ async function fetchEnsemble(model, lat, lon, days, tz) {
         else if (v === "precipitation") push("precip_sum", xs.reduce((a, b) => a + b, 0));
         else if (v === "wind_speed_10m") push("wind_max", Math.max(...xs));
         else if (v === "wind_gusts_10m") push("gust_max", Math.max(...xs));
+        else if (v === "cloud_cover") push("cloud_cover", xs.reduce((a, b) => a + b, 0) / xs.length);
       }
     }
     if (!Object.keys(res.daily).length) res.error = "keine Ensemble-Daten";
@@ -231,32 +231,88 @@ function varStats(v, det, members) {
   return st;
 }
 
+// Wetterlage aus den konsolidierten Zahlen ableiten (gleiche Regeln wie weathercodes.py)
+function phaseOf(tmax, tmin) {
+  if (tmax == null) return "regen";
+  if (tmax <= 1.5) return "schnee";
+  if (tmax >= 5 && (tmin == null || tmin >= 1)) return "regen";
+  return "mix";
+}
+const WET_LABEL = {
+  schnee: [["Leichter Schneefall", "🌨️"], ["Schneefall", "🌨️"], ["Starker Schneefall", "❄️"]],
+  regen: [["Leichter Regen", "🌦️"], ["Regen", "🌧️"], ["Starker Regen", "🌧️"]],
+  mix: [["Leichter Schneeregen", "🌨️"], ["Schneeregen", "🌨️"], ["Starker Schneeregen", "🌨️"]],
+};
+const MAYBE = { schnee: "Schnee möglich", regen: "Regen möglich", mix: "Schneeregen möglich" };
+function sky(cloud, codes) {
+  if (codes.length && codes.filter((c) => c === 45 || c === 48).length / codes.length >= 0.4) return ["Nebel", "🌫️"];
+  if (cloud == null) {
+    const dry = codes.filter((c) => c <= 3); const c = dry.length ? +Object.entries(dry.reduce((a, x) => ((a[x] = (a[x] || 0) + 1), a), {})).sort((a, b) => b[1] - a[1])[0][0] : 3;
+    return [wmoText(c), wmoIcon(c)];
+  }
+  if (cloud < 20) return ["Klar", "☀️"];
+  if (cloud < 45) return ["Überwiegend klar", "🌤️"];
+  if (cloud < 75) return ["Teilweise bewölkt", "⛅"];
+  return ["Bedeckt", "☁️"];
+}
+function deriveWeather(precip, rainP, tmax, tmin, cloud, codes) {
+  const p = precip || 0, prob = rainP ?? (p >= 1 ? 1 : 0), phase = phaseOf(tmax, tmin);
+  const thunder = codes.length && codes.filter((c) => c >= 95).length / codes.length >= 0.3;
+  if (prob >= 0.5 || p >= 0.5) {
+    if (thunder && phase !== "schnee") return ["Gewitter", "⛈️"];
+    return WET_LABEL[phase][p < 5 ? 0 : p <= 15 ? 1 : 2];
+  }
+  const [text, icon] = sky(cloud, codes);
+  return prob >= 0.3 ? [`${text}, ${MAYBE[phase]}`, icon] : [text, icon];
+}
+
+// Pro Tag die Einzelmodelle, die eigenständig zählen: regionale nur in ihrer Reichweite,
+// Modelle mit exakt gleichen Werten wie ein bereits gezähltes nur einmal.
+function activeModels(det, dates) {
+  const out = {};
+  dates.forEach((d, i) => {
+    const seen = new Set(); out[d] = [];
+    for (const r of det) {
+      const v = r.daily[d];
+      if (!v || i >= (REGIONAL_DAYS[r.model] ?? 99)) continue;
+      const key = ["temp_max", "temp_min", "precip_sum"].map((k) => (v[k] == null ? "-" : v[k].toFixed(1))).join("|");
+      if (seen.has(key)) continue;
+      seen.add(key); out[d].push(r);
+    }
+  });
+  return out;
+}
+
 function consolidate(results) {
   const ok = results.filter((r) => !r.error);
+  const ens = ok.filter((r) => r.kind === "ens");
   const dates = [...new Set(ok.flatMap((r) => Object.keys(r.daily)))].sort();
+  const active = activeModels(ok.filter((r) => r.kind === "det"), dates);
   const days = [];
   for (const d of dates) {
+    const detModels = active[d];
     const vars = {};
     for (const v of VARIABLES) {
       const det = {};
-      ok.filter((r) => r.kind === "det" && r.daily[d]?.[v] != null).forEach((r) => (det[r.model] = r.daily[d][v]));
-      const mem = ok.filter((r) => r.kind === "ens").flatMap((r) => r.daily[d]?.[v] || []);
+      detModels.filter((r) => r.daily[d][v] != null).forEach((r) => (det[r.model] = r.daily[d][v]));
+      const mem = ens.flatMap((r) => r.daily[d]?.[v] || []);
       if (Object.keys(det).length || mem.length) vars[v] = varStats(v, det, mem);
     }
     if (!vars.temp_max) continue;
-    const pm = ok.filter((r) => r.kind === "ens").flatMap((r) => r.daily[d]?.precip_sum || []);
+    const pm = ens.flatMap((r) => r.daily[d]?.precip_sum || []);
+    const detP = detModels.map((r) => r.daily[d].precip_sum).filter((x) => x != null);
     let rainP = null;
     if (pm.length) rainP = pm.filter((x) => x >= RAIN_MM).length / pm.length;
-    else if (vars.precip_sum) { const xs = Object.values(vars.precip_sum.perModel); rainP = xs.filter((x) => x >= RAIN_MM).length / xs.length; }
+    else if (detP.length) rainP = detP.filter((x) => x >= RAIN_MM).length / detP.length;
 
-    const codes = ok.filter((r) => r.codes[d] != null).map((r) => r.codes[d]);
-    let code = null, agree = null;
-    if (codes.length) {
-      const cnt = {}; codes.forEach((c) => (cnt[wmoCategory(c)] = (cnt[wmoCategory(c)] || 0) + 1));
-      const [topCat, n] = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0];
-      const cc = {}; codes.filter((c) => wmoCategory(c) === topCat).forEach((c) => (cc[c] = (cc[c] || 0) + 1));
-      code = +Object.entries(cc).sort((a, b) => b[1] - a[1])[0][0];
-      agree = n / codes.length;
+    const g = (v) => vars[v]?.consensus ?? null;
+    const codes = detModels.filter((r) => r.codes[d] != null).map((r) => r.codes[d]);
+    const [weather, icon] = deriveWeather(g("precip_sum"), rainP, g("temp_max"), g("temp_min"), g("cloud_cover"), codes);
+    let votes = null;
+    if (detP.length) {
+      const wetDay = (rainP ?? 0) >= 0.5 || (g("precip_sum") ?? 0) >= 0.5;
+      const nWet = detP.filter((x) => x >= RAIN_MM).length;
+      votes = [wetDay ? nWet : detP.length - nWet, detP.length];
     }
 
     let score = 0; const reasons = [];
@@ -268,7 +324,7 @@ function consolidate(results) {
     const p = vars.precip_sum;
     if (p && p.high - (p.low || 0) > 10) { score += 1; reasons.push(`Niederschlagsmenge stark streuend (${fmt(p.low)}–${fmt(p.high)} mm)`); }
     const conf = score === 0 ? "hoch" : score <= 2 ? "mittel" : "niedrig";
-    days.push({ date: d, vars, code, agree, rainP, conf, reasons });
+    days.push({ date: d, vars, weather, icon, votes, rainP, conf, reasons });
   }
   return days;
 }
@@ -286,8 +342,8 @@ function renderSummary(days) {
   for (const d of days) {
     tb.append(el("tr", {},
       el("td", {}, dayLabel(d.date)),
-      el("td", { title: d.agree != null ? `${Math.round(d.agree * 100)} % der Modelle sehen diese Wetterlage` : "" },
-        d.code != null ? `${wmoIcon(d.code)} ${wmoText(d.code)}` : "–"),
+      el("td", { title: d.votes ? `${d.votes[0]} von ${d.votes[1]} Einzelmodellen sehen das so` : "" },
+        `${d.icon} ${d.weather}`, d.votes ? el("span", { class: "band" }, ` ${d.votes[0]}/${d.votes[1]}`) : ""),
       bandCell(d.vars.temp_max), bandCell(d.vars.temp_min), bandCell(d.vars.precip_sum, 1),
       el("td", { class: "num" }, d.rainP == null ? "–" : `${Math.round(d.rainP * 100)} %`),
       bandCell(d.vars.gust_max),

@@ -15,9 +15,19 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from .sources.base import VARIABLES, SourceResult
-from .weathercodes import describe, category
+from .weathercodes import derive_weather
 
 RAIN_THRESHOLD_MM = 1.0
+
+# Regionale Modelle rechnen nur wenige Tage voraus; danach füllt Open-Meteo sie mit
+# einem Globalmodell (meist ECMWF/ICON) auf. Damit kein Globalmodell doppelt zählt,
+# gehen sie nur innerhalb ihrer eigenen Reichweite ein (Tage inkl. heute).
+REGIONAL_DAYS = {
+    "knmi_seamless": 3,
+    "dmi_seamless": 3,
+    "metno_seamless": 3,
+    "meteoswiss_icon_seamless": 5,
+}
 
 # Ab welcher Abweichung vom Median gilt ein Modell als Ausreisser (absolut)
 OUTLIER_ABS = {"temp_max": 3.0, "temp_min": 3.0, "precip_sum": 8.0, "wind_max": 15.0, "gust_max": 20.0, "cloud_cover": 40.0}
@@ -84,8 +94,9 @@ class VarStats:
 class DaySummary:
     date: str
     vars: dict[str, VarStats]
-    weather_code: int | None
-    weather_agreement: float | None   # Anteil Modelle mit gleicher Wetterkategorie
+    weather: str                       # aus den konsolidierten Zahlen abgeleitet
+    weather_icon: str
+    votes: tuple[int, int] | None      # (Modelle, die das sehen, Modelle gesamt)
     rain_probability: float | None     # 0..1
     confidence: str
     confidence_reasons: list[str]
@@ -93,9 +104,8 @@ class DaySummary:
     def to_dict(self) -> dict:
         return {
             "datum": self.date,
-            "wetter": describe(self.weather_code) if self.weather_code is not None else None,
-            "wettercode": self.weather_code,
-            "wetter_uebereinstimmung": None if self.weather_agreement is None else round(self.weather_agreement, 2),
+            "wetter": self.weather,
+            "wetter_modelle": None if self.votes is None else {"dafuer": self.votes[0], "gesamt": self.votes[1]},
             "regenwahrscheinlichkeit": None if self.rain_probability is None else round(self.rain_probability, 2),
             "konfidenz": self.confidence,
             "konfidenz_gruende": self.confidence_reasons,
@@ -149,42 +159,71 @@ def _confidence(vs: dict[str, VarStats], rain_prob: float | None) -> tuple[str, 
     return level, reasons or ["Modelle weitgehend einig"]
 
 
+def _active_models(ok: list[SourceResult], dates: list[str]) -> dict[str, list[SourceResult]]:
+    """Pro Tag die deterministischen Modelle, die eigenständig zählen.
+
+    1. Regionale Modelle nur innerhalb ihrer Reichweite.
+    2. Liefert ein Modell an einem Tag exakt dieselben Werte wie ein bereits
+       gezähltes (z. B. weil es intern auf dasselbe Globalmodell zurückfällt),
+       zählt es an diesem Tag nicht.
+    """
+    det = [r for r in ok if r.kind == "deterministic"]
+    out: dict[str, list[SourceResult]] = {}
+    for i, d in enumerate(dates):
+        seen: set[tuple] = set()
+        keep: list[SourceResult] = []
+        for r in det:
+            if d not in r.daily or i >= REGIONAL_DAYS.get(r.model, 99):
+                continue
+            v = r.daily[d]
+            key = tuple(round(v[k], 1) if v.get(k) is not None else None
+                        for k in ("temp_max", "temp_min", "precip_sum"))
+            if key in seen:
+                continue
+            seen.add(key)
+            keep.append(r)
+        out[d] = keep
+    return out
+
+
 def consolidate(results: list[SourceResult]) -> list[DaySummary]:
     ok = [r for r in results if r.ok]
+    ens = [r for r in ok if r.kind == "ensemble"]
     dates = sorted({d for r in ok for d in r.daily})
+    active = _active_models(ok, dates)
     days: list[DaySummary] = []
     for d in dates:
+        det_models = active[d]
         vs: dict[str, VarStats] = {}
         for var in VARIABLES:
-            det = {r.model: r.daily[d][var] for r in ok
-                   if r.kind == "deterministic" and d in r.daily and var in r.daily[d]}
-            members = [x for r in ok if r.kind == "ensemble" and d in r.daily
-                       for x in r.daily[d].get(var, [])]
+            det = {r.model: r.daily[d][var] for r in det_models if var in r.daily[d]}
+            members = [x for r in ens if d in r.daily for x in r.daily[d].get(var, [])]
             if det or members:
                 vs[var] = _var_stats(var, det, members)  # type: ignore[arg-type]
         if "temp_max" not in vs:
             continue
 
         # Regenwahrscheinlichkeit: bevorzugt aus Ensemble-Membern
-        members = [x for r in ok if r.kind == "ensemble" and d in r.daily
-                   for x in r.daily[d].get("precip_sum", [])]
+        members = [x for r in ens if d in r.daily for x in r.daily[d].get("precip_sum", [])]
+        det_p = [r.daily[d]["precip_sum"] for r in det_models if "precip_sum" in r.daily[d]]
         if members:
             rain_prob = sum(x >= RAIN_THRESHOLD_MM for x in members) / len(members)
-        elif "precip_sum" in vs and vs["precip_sum"].per_model:
-            vals = list(vs["precip_sum"].per_model.values())
-            rain_prob = sum(x >= RAIN_THRESHOLD_MM for x in vals) / len(vals)
+        elif det_p:
+            rain_prob = sum(x >= RAIN_THRESHOLD_MM for x in det_p) / len(det_p)
         else:
             rain_prob = None
 
-        # Wetterlage: häufigste Kategorie, darin der häufigste Code
-        codes = [r.weather_code[d] for r in ok if d in r.weather_code]
-        code, agreement = None, None
-        if codes:
-            cats = Counter(category(c) for c in codes)
-            top_cat, n = cats.most_common(1)[0]
-            code = Counter(c for c in codes if category(c) == top_cat).most_common(1)[0][0]
-            agreement = n / len(codes)
+        # Wetterlage aus den konsolidierten Zahlen (nicht aus einer Mehrheitswahl der Codes)
+        g = lambda var: vs[var].consensus if var in vs else None  # noqa: E731
+        codes = [r.weather_code[d] for r in det_models if d in r.weather_code]
+        text, icon = derive_weather(g("precip_sum"), rain_prob, g("temp_max"), g("temp_min"),
+                                    g("cloud_cover"), codes)
+        votes = None
+        if det_p:
+            wet_day = (rain_prob or 0) >= 0.5 or (g("precip_sum") or 0) >= 0.5
+            n_wet = sum(x >= RAIN_THRESHOLD_MM for x in det_p)
+            votes = (n_wet if wet_day else len(det_p) - n_wet, len(det_p))
 
         conf, reasons = _confidence(vs, rain_prob)
-        days.append(DaySummary(d, vs, code, agreement, rain_prob, conf, reasons))
+        days.append(DaySummary(d, vs, text, icon, votes, rain_prob, conf, reasons))
     return days
