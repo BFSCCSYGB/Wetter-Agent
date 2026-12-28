@@ -35,6 +35,23 @@ def _sun(d: DaySummary) -> str:
     return s
 
 
+OUTLIER_VARS = (("temp_max", "Tmax", "°C"), ("temp_min", "Tmin", "°C"),
+                ("precip_sum", "Niederschlag", "mm"), ("sunshine_h", "Sonne", "h"))
+
+
+def outlier_texts(d: DaySummary) -> list[str]:
+    """Ausreisser je Grösse: Modell, Wert und Abweichung vom Konsens."""
+    out = []
+    for var, label, unit in OUTLIER_VARS:
+        st = d.vars.get(var)
+        if not st or not st.outliers or st.consensus is None:
+            continue
+        items = "; ".join(f"{MODEL_NAMES.get(m, m)} mit {x:.1f} {unit}, {abs(x - st.consensus):.1f} {unit} "
+                          f"{'über' if x > st.consensus else 'unter'} dem Konsens" for m, x in st.outliers.items())
+        out.append(f"{label}-Ausreisser (Konsens {st.consensus:.1f} {unit}): {items}")
+    return out
+
+
 def _day_label(d: str) -> str:
     dt = date.fromisoformat(d)
     return f"{WEEKDAYS[dt.weekday()]} {dt.day:02d}.{dt.month:02d}."
@@ -103,11 +120,9 @@ def render_table(report: Report, detail: bool = False) -> str:
 
     notes = []
     for d in report.days:
-        out_m = {k: v for var in ("temp_max", "precip_sum") if var in d.vars for k, v in d.vars[var].outliers.items()}
-        if d.confidence != "hoch" or out_m:
-            parts = d.confidence_reasons if d.confidence != "hoch" else []
-            if out_m:
-                parts = parts + ["Ausreisser: " + ", ".join(MODEL_NAMES.get(k, k) for k in out_m)]
+        out_t = outlier_texts(d)
+        if d.confidence != "hoch" or out_t:
+            parts = (d.confidence_reasons if d.confidence != "hoch" else []) + out_t
             n = f"  {_day_label(d.date)}: " + "; ".join(parts)
             notes.append(n)
     if notes:

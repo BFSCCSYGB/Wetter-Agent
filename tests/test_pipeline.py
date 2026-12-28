@@ -201,3 +201,9 @@ def test_sunshine_rejected_falls_back(monkeypatch):
     monkeypatch.setattr("weather_agent.sources.openmeteo.get_json", get_json)
     res, _ = openmeteo.fetch(47.37, 8.54, 5)
     assert sum(r.ok for r in res) >= 10
+
+
+def test_outlier_text_names_variable_and_deviation(fake_apis):
+    rep = service.forecast("Zürich", days=5)
+    txt = " ".join(render.outlier_texts(rep.days[0]))
+    assert "Tmax-Ausreisser" in txt and "JMA (JP) mit" in txt and "über dem Konsens" in txt

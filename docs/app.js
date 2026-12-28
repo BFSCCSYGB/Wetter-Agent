@@ -366,6 +366,23 @@ function sunCell(d) {
   return td;
 }
 
+// Ausreisser je Grösse beschreiben: welches Modell, welcher Wert, wie weit vom Konsens
+const OUTLIER_VARS = [["temp_max", "Tmax", "°C", 1], ["temp_min", "Tmin", "°C", 1],
+                      ["precip_sum", "Niederschlag", "mm", 1], ["sunshine_h", "Sonne", "h", 1]];
+function outlierTexts(d) {
+  const out = [];
+  for (const [v, label, unit, nd] of OUTLIER_VARS) {
+    const s = d.vars[v];
+    if (!s || !Object.keys(s.outliers).length) continue;
+    const items = Object.entries(s.outliers).map(([m, x]) => {
+      const diff = x - s.consensus;
+      return `${MODELS[m] || m} mit ${fmt(x, nd)} ${unit}, ${fmt(Math.abs(diff), nd)} ${unit} ${diff > 0 ? "über" : "unter"} dem Konsens`;
+    });
+    out.push(`${label}-Ausreisser (Konsens ${fmt(s.consensus, nd)} ${unit}): ${items.join("; ")}`);
+  }
+  return out;
+}
+
 function renderSummary(days) {
   const tb = $("#summary tbody"); tb.replaceChildren();
   for (const d of days) {
@@ -382,8 +399,7 @@ function renderSummary(days) {
   const notes = $("#notes"); notes.replaceChildren();
   for (const d of days) {
     const parts = d.conf !== "hoch" ? [...d.reasons] : [];
-    const outl = new Set(["temp_max", "precip_sum"].flatMap((v) => Object.keys(d.vars[v]?.outliers || {})));
-    if (outl.size) parts.push("Ausreisser: " + [...outl].map((m) => MODELS[m] || m).join(", "));
+    parts.push(...outlierTexts(d));
     if (parts.length) notes.append(el("li", {}, el("b", {}, dayLabel(d.date) + ": "), parts.join("; ")));
   }
 }
